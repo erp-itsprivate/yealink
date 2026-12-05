@@ -579,7 +579,7 @@ class PBXSettings(Document):
 				call_url=self.url+self.call_api
 				params={
 				
-					"caller": get_user_extension(frappe.session.user),
+					"caller":  from_number or get_user_extension(frappe.session.user),
 					"callee": str(to_number),
 				
 					"auto_answer": "no"

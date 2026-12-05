@@ -153,6 +153,7 @@ def normalize_syria_number(number):
 	try:
 		import re
 		if (number is not None and number != ''):
+			number = re.sub(r"^8[12]", "", number)
 			return re.sub(r'^0(?![0])', '00963', number)
 		else:
 			return
