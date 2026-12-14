@@ -367,24 +367,28 @@ class PBXSettings(Document):
 						self.db_set('last_cdr_date',frappe.utils.get_datetime(),False,False,True)
 						
 						print(self.last_cdr_date)	
-						for data in  res.json().get('data'):
+						for data in res.json().get('data'):
 							if self.filter_cdr_code is not None and len(self.filter_cdr_code) > 0 :
 								if process_code(self.filter_cdr_code,str(data))==True :
-									print( str(data))
+									cdr_id = str(data.get('id')) if data.get('id') is not None else str(data.get('new_id') or '')
+									if cdr_id and frappe.db.exists('PBX CDRs', {'cdr_id': cdr_id}):
+										continue
 									doc = frappe.get_doc({
 											'doctype': 'PBX CDRs',
 											'pbx':self.name,
 											'full_data': str(data),
-													
 										})
+									sp_name = f"pbx_cdr_{cdr_id or frappe.generate_hash(length=6)}"
+									sp_name = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in sp_name)
+									frappe.db.savepoint(sp_name)
 									try:
-										doc.insert()
-										#print(doc.name)
-									except   pymysql.err.IntegrityError as e:
-										
-										frappe.db.rollback()
-										##where call_type != 'Internal'
-										print("Exception name:", type(e).__name__)
+										doc.insert(ignore_permissions=True)
+									except (pymysql.err.IntegrityError, frappe.DuplicateEntryError, Exception) as e:
+										if "Duplicate entry" in str(e) or isinstance(e, (pymysql.err.IntegrityError, frappe.DuplicateEntryError)):
+											frappe.db.rollback(save_point=sp_name)
+										else:
+											frappe.db.rollback(save_point=sp_name)
+											raise
 						frappe.db.commit()
 						
 			return res
@@ -428,23 +432,24 @@ class PBXSettings(Document):
 
 	def get_token(self):
 		try:
-			print('get token')
 			token_url=self.url+self.get_token_url
 			params ={
-					
 					"password": self.password,
 					"username": self.username
 					}
 			res=integrate(url=token_url,token=None,req_data=params,method=self.get_token_method)
-			print(res.json())
-			if res.status_code==200:
+			if res and res.status_code==200:
 				data=res.json()
-				updates={"pbx_token":data.get('access_token') ,"pbx_refresh_token":data.get('refresh_token')}
-				#self.pbx_token=data.get('access_token')
-				#self.pbx_refresh_token=data.get('refresh_token')
-				#self.save()
-				frappe.db.set_value(self.doctype, self.name, updates)
-				frappe.db.commit()
+				if data.get('errcode') == 0 and data.get('access_token'):
+					updates={"pbx_token":data.get('access_token') ,"pbx_refresh_token":data.get('refresh_token')}
+					self.pbx_token=data.get('access_token')
+					self.pbx_refresh_token=data.get('refresh_token')
+					frappe.db.set_value(self.doctype, self.name, updates, update_modified=False)
+					frappe.db.commit()
+				else:
+					logger_exception.error(f" file => pbxsettings.py method => get_token failed response {data}")
+					frappe.log_error(message=f"get_token failed for {self.name}: {data}", title="Yealink Token Error")
+				return data
 		except Exception as e :
 			logger_exception.error(f" file => pbxsettings.py method =>  get_token  self  {self}      {frappe.get_traceback()} ")
 			frappe.log_error(message=f" file => pbxsettings.py method =>  get_token  self  {self}    {frappe.get_traceback()} ", title="Yealink") 
@@ -536,7 +541,7 @@ class PBXSettings(Document):
 				"event_type": str(event_type),
 				"event_id":str(event_id)
 				})
-			self.save()
+			self.save(ignore_permissions=True)
 			frappe.db.commit()
 		except Exception as e :
 			logger_exception.error(f" file => pbxsettings.py method =>  insert_event  self  {self}  event_type {event_type}  event_id {event_id}    {frappe.get_traceback()} ")
@@ -546,25 +551,25 @@ class PBXSettings(Document):
 
 	def refresh_token(self):
 			try:
-				print('refrsh token')
 				params={
 					"refresh_token": self.pbx_refresh_token
-
 				}
 				refresh_url=self.url+self.refresh_token_url
 				res=integrate(url=refresh_url,token=None,req_data=params,method=self.refresh_token_method)
-				print(res.json())
-				if res.status_code==200:
-						if res.json().get('errcode') == 0 :
-							data=res.json()
+				if res and res.status_code==200:
+						data=res.json()
+						if data.get('errcode') == 0 and data.get('access_token'):
+							updates={"pbx_token":data.get('access_token'), "pbx_refresh_token":data.get('refresh_token')}
 							self.pbx_token=data.get('access_token')
 							self.pbx_refresh_token=data.get('refresh_token')
-							self.save()
+							frappe.db.set_value(self.doctype, self.name, updates, update_modified=False)
 							frappe.db.commit()
-						if res.json().get('errcode')==10004:
-							self.get_token()
-					
-				return res.json()
+						else:
+							logger_exception.error(f" file => pbxsettings.py method => refresh_token failed response {data}")
+							frappe.log_error(message=f"refresh_token failed for {self.name}: {data}", title="Yealink Token Error")
+							if data.get('errcode') in (10004, 10006, 10007):
+								self.get_token()
+						return data
 			except Exception as e :
 				logger_exception.error(f" file => pbxsettings.py method =>  refresh_token  self  {self}      {frappe.get_traceback()} ")
 				frappe.log_error(message=f" file => pbxsettings.py method =>  refresh_token  self  {self} {frappe.get_traceback()} ", title="Yealink") 
@@ -575,21 +580,26 @@ class PBXSettings(Document):
 	@retry_on_token_expiry
 	def make_call(self,from_number,to_number):
 		try:
-			if get_user_extension(frappe.session.user) != 'None':
-				call_url=self.url+self.call_api
-				params={
-				
-					"caller":  from_number or get_user_extension(frappe.session.user),
-					"callee": str(to_number),
-				
-					"auto_answer": "no"
-				}
-				query_params = {
-							"access_token":self.pbx_token,		
-					}
-				res=integrate(url=call_url,token=None,req_data=params,query_params=query_params,method=self.call_api_method)
-				self.insert_event("CALL",res.json().get('call_id'))
-				return res
+			caller = str(from_number).strip() if from_number else get_user_extension(frappe.session.user, pbx=self.name)
+			if not caller:
+				frappe.throw("No active PBX extension found for the current user.")
+			call_url=self.url+self.call_api
+			params={
+				"caller": caller,
+				"callee": str(to_number).strip(),
+				"auto_answer": "no"
+			}
+			query_params = {
+				"access_token":self.pbx_token,
+			}
+			res=integrate(url=call_url,token=None,req_data=params,query_params=query_params,method=self.call_api_method)
+			if res and res.status_code == 200:
+				payload = res.json()
+				if payload.get('errcode') == 0 and payload.get('call_id'):
+					self.insert_event("CALL", payload.get('call_id'))
+			return res
+		except frappe.ValidationError:
+			raise
 		except Exception as e :
 			logger_exception.error(f" file => pbxsettings.py method =>  make_call  self  {self}      {frappe.get_traceback()} ")
 			frappe.log_error(message=f" file => pbxsettings.py method =>  make_call  self  {self} {frappe.get_traceback()} ", title="Yealink") 

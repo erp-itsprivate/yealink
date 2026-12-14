@@ -4,7 +4,13 @@
 import frappe
 import ast,json
 from frappe.model.document import Document
-from yealink.utils import get_contact,get_extension_user,get_extension_email,normalize_syria_number
+from yealink.utils import (
+	get_contact,
+	get_extension_email,
+	get_extension_user,
+	match_linked_doctype_by_phone,
+	normalize_syria_number,
+)
 from frappe.desk.form.assign_to import add 
 from frappe.utils import escape_html
 logger_exception = frappe.logger("Yealink.error", allow_site=True, file_count=50)
@@ -69,7 +75,7 @@ class PBXCDRs(Document):
 		"call_from": str(data.get('call_from')) or "NA",
 		"call_to": str(data.get('call_to')) or "NA",
 		"cdr_time": str(data.get('time')) or "NA",
-		"timestamp":str(data.get('timestamp')) or "NA" ,
+		"timestamp": data.get('timestamp') or 0,
 		"duration":  data.get('duration') or 0,
 		"talk_duration": data.get('talk_duration') or 0, 
 		"ring_duration":data.get('ring_duration') or 0 ,
@@ -92,17 +98,41 @@ class PBXCDRs(Document):
 		"company":  frappe.get_doc("PBX Company Trunk", {"trunk": str(data.get("src_trunk"))}).company if frappe.db.exists("PBX Company Trunk", {"trunk": str(data.get("src_trunk"))}) else ( frappe.get_doc("PBX Company Trunk", {"trunk": str(data.get("dst_trunk"))}).company if frappe.db.exists("PBX Company Trunk", {"trunk": str(data.get("dst_trunk"))}) else None)
 
 		}
-		if str(data.get('call_type')) =='Inbound':
-			contact=get_contact(normalize_syria_number(str(data.get('call_from_number'))),updates.get("company"))
-		
-			if contact is not None :
-				updates.update({"related_doctype_id":contact.name,"related_doctype":contact.doctype})
-		else:
-			contact=get_contact(normalize_syria_number(str(data.get('call_to_number'))),updates.get("company"))
-			if contact is not None :
-				updates.update({"related_doctype_id":contact.name,"related_doctype":contact.doctype})
-		print(updates)
-		
+		call_type = str(data.get('call_type'))
+		call_id = updates.get('call_id')
+		linked_via_outbound = False
+
+		if call_type == 'Outbound' and call_id and call_id not in ('NA', 'None'):
+			outbound = frappe.db.get_value(
+				'PBX Outbound Call',
+				{'call_id': call_id},
+				['name', 'reference_doctype', 'reference_name', 'company', 'linked_to_cdr'],
+				as_dict=True,
+			)
+			if outbound:
+				updates.update({
+					'related_doctype': outbound.reference_doctype,
+					'related_doctype_id': outbound.reference_name,
+				})
+				if not updates.get('company') and outbound.company:
+					updates['company'] = outbound.company
+				if not outbound.linked_to_cdr:
+					frappe.db.set_value('PBX Outbound Call', outbound.name, 'linked_to_cdr', 1, update_modified=False)
+				linked_via_outbound = True
+
+		if not linked_via_outbound:
+			lookup_number = (
+				updates.get('call_from_number')
+				if call_type == 'Inbound'
+				else updates.get('call_to_number')
+			)
+			matched = match_linked_doctype_by_phone(lookup_number, updates.get('company'))
+			if matched:
+				updates.update({
+					'related_doctype': matched['doctype'],
+					'related_doctype_id': matched['name'],
+				})
+
 		frappe.db.set_value(self.doctype, self.name, updates)
 	
 

@@ -149,12 +149,55 @@ def create_task_for_missed_calls():
 			frappe.log_error(message=f" file => utils.py method =>  create_task_for_missed_calls    {frappe.get_traceback()} ", title="Yealink") 
 
 
+SYRIA_MOBILE_RE = re.compile(r"^09[3-9]\d{7}$")
+SYRIA_LANDLINE_RE = re.compile(r"^0(11|14|15|16|21|22|23|31|33|41|43|51|52)\d{7}$")
+
+
+def validate_and_format_syria_local(number):
+	"""Validate a Syrian mobile (09[3-9]XXXXXXX) or landline (0<area>XXXXXXX) number
+	and return its local 10-digit representation starting with 0.
+	Raises frappe.ValidationError if invalid.
+	"""
+	if number is None:
+		frappe.throw("Phone number is required.")
+
+	cleaned = re.sub(r"[\s\-\(\)\.]+", "", str(number).strip())
+	if not cleaned:
+		frappe.throw("Phone number is required.")
+
+	if cleaned.startswith("+963"):
+		local = "0" + cleaned[4:]
+	elif cleaned.startswith("00963"):
+		local = "0" + cleaned[5:]
+	elif cleaned.startswith("963") and len(cleaned) >= 11:
+		local = "0" + cleaned[3:]
+	else:
+		local = cleaned
+
+	if SYRIA_MOBILE_RE.match(local) or SYRIA_LANDLINE_RE.match(local):
+		return local
+
+	frappe.throw(
+		f"Invalid Syrian phone number '{number}'. Must be a valid Syrian mobile (09[3-9]XXXXXXX) "
+		"or Syrian landline with area code (e.g. 011XXXXXXX)."
+	)
+
+
 def normalize_syria_number(number):
 	try:
-		import re
-		if (number is not None and number != ''):
-			number = re.sub(r"^8[12]", "", number)
-			return re.sub(r'^0(?![0])', '00963', number)
+		if number is not None and number != '':
+			from yealink.yealink.doctype.pbx_outbound_config.pbx_outbound_config import get_outbound_prefixes
+
+			cleaned = str(number).strip()
+			if cleaned.startswith("+963"):
+				cleaned = "00963" + cleaned[4:]
+
+			for prefix in get_outbound_prefixes():
+				if cleaned.startswith(prefix) and len(cleaned) - len(prefix) >= 7:
+					cleaned = cleaned[len(prefix):]
+					break
+
+			return re.sub(r'^0(?![0])', '00963', cleaned)
 		else:
 			return
 	except Exception as e :
@@ -270,34 +313,149 @@ def process_code(code,data_to_validate):
 
 def get_extension_user(extension_number):
 	try:
-		if frappe.db.exists('PBX User Extension',{'pbx_ext' : extension_number}):
-			return frappe.get_doc('PBX User Extension',{'pbx_ext' : extension_number}).parent
-		else:
-			return False
+		parent = frappe.db.get_value('PBX User Extension', {'pbx_ext': extension_number, 'disabled': 0}, 'parent')
+		if not parent:
+			parent = frappe.db.get_value('PBX User Extension', {'pbx_ext': extension_number}, 'parent')
+		if parent:
+			return frappe.db.get_value('PBX User', parent, 'pbx_user') or parent
+		return False
 	except Exception as e :
 			logger_exception.error(f" file => utils.py method =>  get_extension_user  extension_number  {extension_number} {frappe.get_traceback()} ")
-			frappe.log_error(message=f" file => utils.py method =>  get_extension_user  extension_number  {extension_number} {frappe.get_traceback()} ", title="Yealink") 
+			frappe.log_error(message=f" file => utils.py method =>  get_extension_user  extension_number  {extension_number} {frappe.get_traceback()} ", title="Yealink")
 
-	
-def get_user_extension(user):
+
+def get_user_extension(user, pbx=None):
 	try:
-		if len(frappe.get_all('PBX User Extension',fields=['pbx_ext'],filters={'parent':user,'is_default':1})) ==1 :
-			return frappe.get_all('PBX User Extension',fields=['pbx_ext'],filters={'parent':user,'is_default':1},pluck='pbx_ext')[0]
+		pbx_user_filters = {'pbx_user': user}
+		if pbx:
+			pbx_user_filters['pbx'] = pbx
+		pbx_user_names = frappe.get_all('PBX User', filters=pbx_user_filters, pluck='name')
+		if not pbx_user_names:
+			return None
+
+		default_exts = frappe.get_all(
+			'PBX User Extension',
+			filters={'parent': ['in', pbx_user_names], 'disabled': 0, 'is_default': 1},
+			pluck='pbx_ext',
+			limit=1,
+		)
+		if default_exts:
+			return default_exts[0]
+
+		active_exts = frappe.get_all(
+			'PBX User Extension',
+			filters={'parent': ['in', pbx_user_names], 'disabled': 0},
+			pluck='pbx_ext',
+			order_by='idx asc',
+			limit=1,
+		)
+		return active_exts[0] if active_exts else None
 	except Exception as e :
 			logger_exception.error(f" file => utils.py method =>  get_user_extension  user  {user} {frappe.get_traceback()} ")
-			frappe.log_error(message=f" file => utils.py method =>  get_user_extension  user  {user} {frappe.get_traceback()} ", title="Yealink") 
+			frappe.log_error(message=f" file => utils.py method =>  get_user_extension  user  {user} {frappe.get_traceback()} ", title="Yealink")
 
+
+def get_user_pbx_options(user):
+	"""Return all active PBX Settings where the user has a PBX User record with at least one enabled extension."""
+	pbx_users = frappe.get_all(
+		'PBX User',
+		filters={'pbx_user': user},
+		fields=['name', 'pbx'],
+		order_by='creation asc',
+	)
+	if not pbx_users:
+		return []
+
+	options = []
+	for pu in pbx_users:
+		if not pu.pbx:
+			continue
+		pbx_disabled = frappe.db.get_value('PBX Settings', pu.pbx, 'disable')
+		if pbx_disabled is None or int(pbx_disabled) == 1:
+			continue
+		exts = frappe.get_all(
+			'PBX User Extension',
+			filters={'parent': pu.name, 'disabled': 0},
+			fields=['pbx_ext', 'is_default'],
+			order_by='is_default desc, idx asc',
+		)
+		if not exts:
+			continue
+		ext_list = [e.pbx_ext for e in exts if e.pbx_ext]
+		if not ext_list:
+			continue
+		default_ext = next((e.pbx_ext for e in exts if e.is_default and e.pbx_ext), ext_list[0])
+		options.append({
+			'pbx': pu.pbx,
+			'pbx_user': pu.name,
+			'extensions': ext_list,
+			'default_extension': default_ext,
+		})
+	return options
 
 
 def get_extension_email(extension_number):
 	try:
-		if frappe.db.exists('PBX User Extension',{'pbx_ext' : extension_number}):
-			return frappe.get_doc('User',frappe.get_doc('PBX User Extension',{'pbx_ext' : extension_number}).parent).email
-		else:
-			return False
+		user_id = get_extension_user(extension_number)
+		if user_id:
+			return frappe.db.get_value('User', user_id, 'email')
+		return False
 	except Exception as e :
 			logger_exception.error(f" file => utils.py method =>  get_extension_email  extension_number  {extension_number} {frappe.get_traceback()} ")
-			frappe.log_error(message=f" file => utils.py method =>  get_extension_email  extension_number  {extension_number} {frappe.get_traceback()} ", title="Yealink") 
+			frappe.log_error(message=f" file => utils.py method =>  get_extension_email  extension_number  {extension_number} {frappe.get_traceback()} ", title="Yealink")
+
+
+def match_linked_doctype_by_phone(phone_number, company=None):
+	"""Match phone_number against enabled PBX Linked DocType entries in priority order.
+	Falls back to Lead (get_contact) if no PBX Linked DocType records are configured yet.
+	Returns {'doctype': ..., 'name': ...} or None.
+	"""
+	try:
+		if not phone_number or phone_number in ("NA", "None", "Unknown"):
+			return None
+
+		from yealink.yealink.doctype.pbx_linked_doctype.pbx_linked_doctype import get_enabled_linked_doctypes
+
+		configs = get_enabled_linked_doctypes()
+		if not configs:
+			lead = get_contact(phone_number, company)
+			if lead:
+				return {"doctype": lead.doctype, "name": lead.name}
+			return None
+
+		for cfg in configs:
+			target_dt = cfg["target_doctype"]
+			phone_fields = [f["fieldname"] for f in cfg.get("phone_fields", []) if f.get("fieldname")]
+			if not phone_fields:
+				continue
+
+			filters = []
+			company_field = cfg.get("company_field")
+			if company_field and company:
+				filters.append([company_field, "=", company])
+
+			or_filters = [[fieldname, "=", phone_number] for fieldname in phone_fields]
+			matched = frappe.get_all(
+				target_dt,
+				filters=filters,
+				or_filters=or_filters,
+				pluck="name",
+				order_by="modified desc",
+				limit=1,
+			)
+			if matched:
+				return {"doctype": target_dt, "name": matched[0]}
+
+		return None
+	except Exception as e:
+		logger_exception.error(
+			f" file => utils.py method => match_linked_doctype_by_phone phone_number {phone_number} company {company} {frappe.get_traceback()} "
+		)
+		frappe.log_error(
+			message=f" file => utils.py method => match_linked_doctype_by_phone phone_number {phone_number} company {company} {frappe.get_traceback()} ",
+			title="Yealink",
+		)
+		return None 
 
  
 

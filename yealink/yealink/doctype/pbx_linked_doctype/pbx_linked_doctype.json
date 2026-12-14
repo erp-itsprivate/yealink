@@ -1,0 +1,118 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "field:target_doctype",
+ "creation": "2026-12-13 15:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "target_doctype",
+  "enabled",
+  "priority",
+  "column_break_main",
+  "company_field",
+  "enable_cdr_tab",
+  "tab_label",
+  "enable_make_call",
+  "phone_fields_section",
+  "phone_fields"
+ ],
+ "fields": [
+  {
+   "fieldname": "target_doctype",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Target DocType",
+   "options": "DocType",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Enabled"
+  },
+  {
+   "default": "10",
+   "description": "Lower number has higher matching priority for Inbound and non-app Outbound CDRs",
+   "fieldname": "priority",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Priority"
+  },
+  {
+   "fieldname": "column_break_main",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Optional Company Link field on Target DocType (e.g. company)",
+   "fieldname": "company_field",
+   "fieldtype": "Autocomplete",
+   "label": "Company Field"
+  },
+  {
+   "default": "1",
+   "fieldname": "enable_cdr_tab",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Show Calls Tab"
+  },
+  {
+   "default": "Calls",
+   "depends_on": "eval:doc.enable_cdr_tab",
+   "fieldname": "tab_label",
+   "fieldtype": "Data",
+   "label": "Calls Tab Label"
+  },
+  {
+   "default": "1",
+   "fieldname": "enable_make_call",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Enable Make Call Button"
+  },
+  {
+   "fieldname": "phone_fields_section",
+   "fieldtype": "Section Break",
+   "label": "Phone Fields"
+  },
+  {
+   "fieldname": "phone_fields",
+   "fieldtype": "Table",
+   "label": "Phone Fields",
+   "options": "PBX Linked DocType Field",
+   "reqd": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-12-13 15:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Yealink",
+ "name": "PBX Linked DocType",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "priority",
+ "sort_order": "ASC",
+ "states": [],
+ "track_changes": 1
+}

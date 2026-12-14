@@ -26,7 +26,9 @@ app_license = "mit"
 
 # include js, css files in header of desk.html
 # app_include_css = "/assets/yealink/css/yealink.css"
-# app_include_js = "/assets/yealink/js/yealink.js"
+app_include_js = "/assets/yealink/js/pbx_integration.js?v=2026121401"
+
+extend_bootinfo = "yealink.boot.extend_bootinfo"
 
 # include js, css files in header of web template
 # web_include_css = "/assets/yealink/css/yealink.css"
